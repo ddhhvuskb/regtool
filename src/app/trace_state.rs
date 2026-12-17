@@ -151,6 +151,12 @@ impl App {
         let Some(app) = self.trace.apps.get(index).cloned() else {
             return;
         };
+        self.open_uninstall_for(app, mode);
+    }
+
+    /// Shared entry for the trace window and the standalone force
+    /// uninstall tool: same dialog, same safety flow, one copy.
+    pub fn open_uninstall_for(&mut self, app: InstalledApp, mode: UninstallMode) {
         let traces = app_traces(&*self.svc.backend, &app);
         let paths: Vec<String> = traces.iter().map(|t| t.path.clone()).collect();
         let restore_count = self.svc.restore_entries_for(&paths).len();

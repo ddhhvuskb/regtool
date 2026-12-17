@@ -1,6 +1,6 @@
 [package]
 name = "regtool"
-version = "0.3.1"
+version = "1.1.1"
 edition = "2021"
 description = "Modern Windows Registry editor with backup, journal and undo"
 license = "MIT"
@@ -18,6 +18,9 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_Registry",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
+    "Win32_System_Console",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
 ] }
 
 [profile.release]

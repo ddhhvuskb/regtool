@@ -148,6 +148,58 @@ fn action_row(app: &mut App, ui: &mut egui::Ui) {
         if ui.button(app.i18n.t("trace_open")).clicked() {
             app.open_trace();
         }
+        if ui.button(app.i18n.t("health_open")).clicked() {
+            app.open_health();
+        }
+        if ui.button(app.i18n.t("snapshot_open")).clicked() {
+            app.open_snapshot();
+        }
+        if ui.button(app.i18n.t("force_open")).clicked() {
+            app.open_force_uninstall();
+        }
+        if ui.button(app.i18n.t("map_open")).clicked() {
+            app.open_map();
+        }
+        ui.menu_button(app.i18n.t("ai_mode"), |ui| {
+            if ui.button(app.i18n.t("ai_copy_key")).clicked() {
+                let text = app.ai_context_current_key();
+                ui.ctx().copy_text(text);
+                app.set_status(app.i18n.t("ai_copied"));
+                ui.close_menu();
+            }
+            if ui
+                .add_enabled(
+                    app.health.report.is_some(),
+                    egui::Button::new(app.i18n.t("ai_copy_health")),
+                )
+                .clicked()
+            {
+                if let Some(text) = app.ai_context_health() {
+                    ui.ctx().copy_text(text);
+                    app.set_status(app.i18n.t("ai_copied"));
+                }
+                ui.close_menu();
+            }
+            if ui
+                .add_enabled(
+                    app.force.selected.is_some(),
+                    egui::Button::new(app.i18n.t("ai_copy_app")),
+                )
+                .clicked()
+            {
+                if let Some(text) = app.ai_context_selected_app() {
+                    ui.ctx().copy_text(text);
+                    app.set_status(app.i18n.t("ai_copied"));
+                }
+                ui.close_menu();
+            }
+            ui.separator();
+            ui.label(
+                egui::RichText::new(app.i18n.t("ai_cli_hint"))
+                    .weak()
+                    .small(),
+            );
+        });
         if ui.button(app.i18n.t("journal")).clicked() {
             app.show_journal = !app.show_journal;
         }

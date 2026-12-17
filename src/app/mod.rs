@@ -1,7 +1,9 @@
 //! Application state machine. Holds UI-facing state and delegates all
 //! registry writes to core::service. No drawing code lives here.
+pub mod features_state;
 pub mod search_task;
 pub mod settings;
+pub mod tools_state;
 pub mod trace_state;
 
 use crate::core::backend::{new_backend, RegistryBackend};
@@ -10,9 +12,11 @@ use crate::core::regfile::{ImportPreview, RegEntry};
 use crate::core::search::SearchOptions;
 use crate::core::service::Service;
 use crate::i18n::{I18n, LANGUAGES};
+use features_state::{HealthState, SnapshotState};
 use search_task::SearchTask;
 use settings::Settings;
 use std::collections::{HashMap, HashSet};
+use tools_state::{ForceState, MapState};
 use trace_state::{TraceState, UninstallDialog};
 
 /// What a confirmation dialog will do when accepted.
@@ -104,6 +108,14 @@ pub struct App {
     pub trace: TraceState,
     pub uninstall_dialog: Option<UninstallDialog>,
     pub show_settings: bool,
+    pub show_health: bool,
+    pub health: HealthState,
+    pub show_snapshot: bool,
+    pub snapshot: SnapshotState,
+    pub show_force: bool,
+    pub force: ForceState,
+    pub show_map: bool,
+    pub map: MapState,
     pub edit_dialog: Option<EditDialog>,
     pub rename_dialog: Option<RenameDialog>,
     pub import_dialog: Option<ImportDialog>,
@@ -162,6 +174,14 @@ impl App {
             trace: TraceState::default(),
             uninstall_dialog: None,
             show_settings: false,
+            show_health: false,
+            health: HealthState::default(),
+            show_snapshot: false,
+            snapshot: SnapshotState::default(),
+            show_force: false,
+            force: ForceState::default(),
+            show_map: false,
+            map: MapState::default(),
             edit_dialog: None,
             rename_dialog: None,
             import_dialog: None,

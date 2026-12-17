@@ -829,6 +829,7 @@ fn many_apps_backend(apps: usize, keys: usize) -> (CountingBackend, Vec<core::ap
                 "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\BulkApp{i}"
             ),
             system_component: false,
+            estimated_size_kb: 0,
             is_system_core: false,
         })
         .collect();
@@ -902,4 +903,515 @@ fn address_parse_and_binary_preview_never_panic_or_expand() {
     let blob = ValueData::Binary(vec![0xab; 100_000]);
     assert!(blob.display().len() < 1_000);
     assert!(blob.editable_text().len() > 200_000);
+}
+
+// ---------- health check ----------
+
+use core::health::{command_target, plain_target, run_health_check, IssueKind, Severity};
+
+fn test_env(name: &str) -> Option<String> {
+    match name {
+        "ProgramFiles" => Some("C:\\Program Files".into()),
+        "SystemRoot" => Some("C:\\Windows".into()),
+        "LOCALAPPDATA" => Some("C:\\Users\\me\\AppData\\Local".into()),
+        _ => None,
+    }
+}
+
+#[test]
+fn command_target_parses_quotes_args_and_env() {
+    assert_eq!(
+        command_target("\"C:\\Program Files\\App\\app.exe\" --minimized", &test_env).as_deref(),
+        Some("C:\\Program Files\\App\\app.exe")
+    );
+    assert_eq!(
+        command_target("C:\\Tools\\app.exe -flag value", &test_env).as_deref(),
+        Some("C:\\Tools\\app.exe")
+    );
+    // Unquoted path with spaces: the .exe boundary decides.
+    assert_eq!(
+        command_target("C:\\Program Files\\App\\app.exe /background", &test_env).as_deref(),
+        Some("C:\\Program Files\\App\\app.exe")
+    );
+    assert_eq!(
+        command_target("%ProgramFiles%\\App\\app.exe", &test_env).as_deref(),
+        Some("C:\\Program Files\\App\\app.exe")
+    );
+    assert_eq!(
+        command_target("\"%LOCALAPPDATA%\\App\\app.exe\" --hidden", &test_env).as_deref(),
+        Some("C:\\Users\\me\\AppData\\Local\\App\\app.exe")
+    );
+}
+
+#[test]
+fn command_target_skips_system_launchers_and_unresolvable() {
+    // System launchers: payload is in the arguments, never flagged.
+    for cmd in [
+        "rundll32.exe C:\\Windows\\System32\\shell32.dll,Control_RunDLL",
+        "\"C:\\Windows\\System32\\rundll32.exe\" shell32.dll,SHHelpShortcuts_RunDLL",
+        "MsiExec.exe /X{12345678-1234-1234-1234-1234567890AB}",
+        "C:\\Windows\\System32\\msiexec.exe /uninstall {GUID}",
+        "regsvr32 /s C:\\App\\thing.dll",
+        "explorer.exe C:\\Some\\Folder",
+    ] {
+        assert_eq!(command_target(cmd, &test_env), None, "{cmd}");
+    }
+    // Unknown env var, bare name (PATH lookup), ambiguous unquoted
+    // path without an executable extension: skip, never guess.
+    assert_eq!(command_target("%NOPE%\\app.exe", &test_env), None);
+    assert_eq!(command_target("app.exe --flag", &test_env), None);
+    assert_eq!(
+        command_target("C:\\Program Files\\App\\launcher --flag", &test_env),
+        None
+    );
+    assert_eq!(command_target("", &test_env), None);
+    // .exe as a substring of a longer name is not a boundary.
+    assert_eq!(
+        command_target("C:\\App\\app.exe.backup --flag", &test_env),
+        None
+    );
+}
+
+#[test]
+fn plain_target_expands_and_requires_absolute() {
+    assert_eq!(
+        plain_target("\"%ProgramFiles%\\App\\\"", &test_env).as_deref(),
+        Some("C:\\Program Files\\App")
+    );
+    assert_eq!(plain_target("relative\\path", &test_env), None);
+    assert_eq!(plain_target("%UNKNOWN%\\App", &test_env), None);
+    assert_eq!(plain_target("", &test_env), None);
+}
+
+fn health_backend() -> MemoryBackend {
+    let mut b = MemoryBackend::default();
+    let mut add = |p: &str, vals: Vec<(&str, ValueData)>| {
+        b.keys.insert(
+            p.into(),
+            vals.into_iter().map(|(n, d)| (n.into(), d)).collect(),
+        );
+    };
+    add(
+        "HKEY_CURRENT_USER\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run",
+        vec![
+            (
+                "GoodApp",
+                ValueData::Sz("\"C:\\Apps\\good.exe\" --min".into()),
+            ),
+            ("DeadApp", ValueData::Sz("C:\\Apps\\dead.exe".into())),
+            (
+                "SysThing",
+                ValueData::Sz("rundll32.exe shell32.dll,Run".into()),
+            ),
+            ("DupApp", ValueData::Sz("C:\\Apps\\good.exe".into())),
+        ],
+    );
+    add(
+        "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths",
+        vec![],
+    );
+    add(
+        "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\gone.exe",
+        vec![("", ValueData::Sz("C:\\Apps\\gone.exe".into()))],
+    );
+    add(
+        "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+        vec![],
+    );
+    add(
+        "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\DeadSoft",
+        vec![
+            ("DisplayName", ValueData::Sz("DeadSoft".into())),
+            ("Publisher", ValueData::Sz("Dead Inc".into())),
+            (
+                "InstallLocation",
+                ValueData::Sz("C:\\Program Files\\DeadSoft".into()),
+            ),
+            (
+                "UninstallString",
+                ValueData::Sz("\"C:\\Program Files\\DeadSoft\\uninstall.exe\"".into()),
+            ),
+        ],
+    );
+    add(
+        "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\MsiApp",
+        vec![
+            ("DisplayName", ValueData::Sz("MsiApp".into())),
+            ("Publisher", ValueData::Sz("Msi Inc".into())),
+            ("InstallLocation", ValueData::Sz("C:\\Apps".into())),
+            (
+                "UninstallString",
+                ValueData::Sz("MsiExec.exe /X{GUID}".into()),
+            ),
+        ],
+    );
+    b
+}
+
+#[test]
+fn health_check_finds_real_issues_without_false_positives() {
+    let backend = health_backend();
+    // Only C:\Apps\good.exe and the C:\Apps folder exist.
+    let exists = |p: &str| p.eq_ignore_ascii_case("C:\\Apps\\good.exe") || p == "C:\\Apps";
+    let report = run_health_check(
+        &backend,
+        &exists,
+        &test_env,
+        &AtomicBool::new(false),
+        &mut |_| {},
+    );
+    let kinds: Vec<IssueKind> = report.issues.iter().map(|i| i.kind).collect();
+    assert!(kinds.contains(&IssueKind::BrokenAutostart), "{kinds:?}");
+    assert!(kinds.contains(&IssueKind::DuplicateAutostart), "{kinds:?}");
+    assert!(kinds.contains(&IssueKind::BrokenAppPath), "{kinds:?}");
+    assert!(kinds.contains(&IssueKind::BrokenUninstaller), "{kinds:?}");
+    assert!(
+        kinds.contains(&IssueKind::MissingInstallLocation),
+        "{kinds:?}"
+    );
+    // rundll32 autostart and the msiexec uninstaller must not appear.
+    assert!(report.issues.iter().all(|i| i.title != "SysThing"));
+    assert!(report.issues.iter().all(|i| i.title != "MsiApp"));
+    // Worst first; score = 100 - (8+8+4+4+2).
+    assert_eq!(report.issues[0].severity, Severity::High);
+    assert_eq!(report.score, 100 - 26);
+    assert!(!report.cancelled);
+}
+
+#[test]
+fn health_check_clean_registry_scores_100_and_cancel_is_honest() {
+    let backend = health_backend();
+    let report = run_health_check(
+        &backend,
+        &|_| true,
+        &test_env,
+        &AtomicBool::new(false),
+        &mut |_| {},
+    );
+    // Everything exists: only the duplicate remains (low, -2).
+    assert_eq!(report.issues.len(), 1);
+    assert_eq!(report.score, 98);
+    let cancelled = run_health_check(
+        &backend,
+        &|_| false,
+        &test_env,
+        &AtomicBool::new(true),
+        &mut |_| {},
+    );
+    assert!(cancelled.cancelled);
+}
+
+// ---------- snapshot diff ----------
+
+use core::snapshot::{
+    capture_snapshot, diff_snapshots, render_report, ChangeKind, ReportLabels, SnapshotOptions,
+};
+
+fn snapshot_backend() -> MemoryBackend {
+    let mut b = MemoryBackend::default();
+    let mut add = |p: &str, vals: Vec<(&str, ValueData)>| {
+        b.keys.insert(
+            p.into(),
+            vals.into_iter().map(|(n, d)| (n.into(), d)).collect(),
+        );
+    };
+    add(
+        "HKEY_CURRENT_USER\\Software\\Snap",
+        vec![
+            ("Keep", ValueData::Sz("same".into())),
+            ("Change", ValueData::Dword(1)),
+            ("Remove", ValueData::Sz("bye".into())),
+            ("TypeChange", ValueData::Sz("42".into())),
+        ],
+    );
+    add("HKEY_CURRENT_USER\\Software\\Snap\\Child", vec![]);
+    add(
+        "HKEY_CURRENT_USER\\Software\\Snap\\Doomed",
+        vec![("X", ValueData::Dword(9))],
+    );
+    b
+}
+
+#[test]
+fn snapshot_capture_is_bounded_and_round_trips_json() {
+    let backend = snapshot_backend();
+    let root = RegPath("HKEY_CURRENT_USER\\Software\\Snap".into());
+    let snap = capture_snapshot(
+        &backend,
+        &root,
+        &SnapshotOptions::default(),
+        &AtomicBool::new(false),
+        &mut |_| {},
+    );
+    assert_eq!(snap.keys.len(), 3);
+    assert!(!snap.truncated);
+    let json = snap.to_json().unwrap();
+    let back = core::snapshot::Snapshot::from_json(&json).unwrap();
+    assert_eq!(back, snap);
+    // Tight cap: capture stops at the bound and says so.
+    let capped = capture_snapshot(
+        &backend,
+        &root,
+        &SnapshotOptions {
+            max_keys: 2,
+            ..SnapshotOptions::default()
+        },
+        &AtomicBool::new(false),
+        &mut |_| {},
+    );
+    assert_eq!(capped.keys.len(), 2);
+    assert!(capped.truncated);
+    // Bad version is refused, not misread.
+    let bad = json.replace("\"format_version\": 1", "\"format_version\": 99");
+    assert!(core::snapshot::Snapshot::from_json(&bad).is_err());
+}
+
+#[test]
+fn snapshot_diff_reports_added_removed_modified_and_type_change() {
+    let mut backend = snapshot_backend();
+    let root = RegPath("HKEY_CURRENT_USER\\Software\\Snap".into());
+    let opts = SnapshotOptions::default();
+    let before = capture_snapshot(&backend, &root, &opts, &AtomicBool::new(false), &mut |_| {});
+    // Mutate: change a value, remove a value, change a type, add a
+    // value, add a key, delete a key.
+    let key = "HKEY_CURRENT_USER\\Software\\Snap";
+    backend
+        .keys
+        .get_mut(key)
+        .unwrap()
+        .insert("Change".into(), ValueData::Dword(2));
+    backend.keys.get_mut(key).unwrap().remove("Remove");
+    backend
+        .keys
+        .get_mut(key)
+        .unwrap()
+        .insert("TypeChange".into(), ValueData::Dword(42));
+    backend
+        .keys
+        .get_mut(key)
+        .unwrap()
+        .insert("Brand".into(), ValueData::Sz("new".into()));
+    backend.keys.insert(
+        "HKEY_CURRENT_USER\\Software\\Snap\\Fresh".into(),
+        Default::default(),
+    );
+    backend
+        .keys
+        .remove("HKEY_CURRENT_USER\\Software\\Snap\\Doomed");
+    let after = capture_snapshot(&backend, &root, &opts, &AtomicBool::new(false), &mut |_| {});
+    let diff = diff_snapshots(&before, &after);
+    assert_eq!(
+        diff.added_keys,
+        ["HKEY_CURRENT_USER\\Software\\Snap\\Fresh"]
+    );
+    assert_eq!(
+        diff.removed_keys,
+        ["HKEY_CURRENT_USER\\Software\\Snap\\Doomed"]
+    );
+    let by_name = |n: &str| diff.value_changes.iter().find(|c| c.name == n).unwrap();
+    assert_eq!(by_name("Change").kind, ChangeKind::Modified);
+    assert_eq!(by_name("Change").old, Some(ValueData::Dword(1)));
+    assert_eq!(by_name("Change").new, Some(ValueData::Dword(2)));
+    assert_eq!(by_name("Remove").kind, ChangeKind::Removed);
+    assert_eq!(by_name("Brand").kind, ChangeKind::Added);
+    // Same name, different type: modified, both types preserved.
+    assert_eq!(by_name("TypeChange").kind, ChangeKind::Modified);
+    assert_eq!(by_name("TypeChange").old, Some(ValueData::Sz("42".into())));
+    assert_eq!(by_name("TypeChange").new, Some(ValueData::Dword(42)));
+    // Identical snapshots diff to nothing.
+    assert!(diff_snapshots(&before, &before).is_empty());
+    // Report renders old → new.
+    let labels = ReportLabels {
+        title: "T",
+        root: "Root",
+        before: "Before",
+        after: "After",
+        added_keys: "Added keys",
+        removed_keys: "Removed keys",
+        value_changes: "Value changes",
+        no_changes: "No changes",
+        truncated_note: "Truncated",
+    };
+    let report = render_report(&before, &after, &diff, &labels);
+    assert!(report.contains("REG_DWORD 0x00000001 (1) → REG_DWORD 0x00000002 (2)"));
+    assert!(report.contains("Fresh"));
+}
+
+// ---------- structure map ----------
+
+use core::structure::{build_structure, layout_radial, render_html, render_svg, StructureOptions};
+
+#[test]
+fn structure_sampling_is_bounded_and_layout_separates_nodes() {
+    let backend = snapshot_backend();
+    let root = RegPath("HKEY_CURRENT_USER\\Software\\Snap".into());
+    let map = build_structure(
+        &backend,
+        std::slice::from_ref(&root),
+        "Snap",
+        &StructureOptions::default(),
+        &AtomicBool::new(false),
+        &mut |_| {},
+    );
+    assert_eq!(map.nodes.len(), 3);
+    assert!(!map.truncated);
+    // Parent indices point at real earlier nodes.
+    for node in &map.nodes[1..] {
+        assert_eq!(node.parent, Some(0));
+    }
+    let positions = layout_radial(&map);
+    assert_eq!(positions.len(), map.nodes.len());
+    assert_eq!(positions[0], (0.0, 0.0));
+    // No two nodes share a position.
+    for i in 0..positions.len() {
+        for j in i + 1..positions.len() {
+            let (x1, y1) = positions[i];
+            let (x2, y2) = positions[j];
+            assert!((x1 - x2).hypot(y1 - y2) > 0.01, "nodes {i} {j} overlap");
+        }
+    }
+    // Cap is honoured and truncation is stated.
+    let capped = build_structure(
+        &backend,
+        &[root],
+        "Snap",
+        &StructureOptions {
+            max_nodes: 2,
+            max_depth: 12,
+        },
+        &AtomicBool::new(false),
+        &mut |_| {},
+    );
+    assert_eq!(capped.nodes.len(), 2);
+    assert!(capped.truncated);
+    // Overview gets a synthetic centre with the hives as children.
+    let overview = build_structure(
+        &backend,
+        &[
+            RegPath::root("HKEY_CURRENT_USER"),
+            RegPath::root("HKEY_LOCAL_MACHINE"),
+        ],
+        "Overview",
+        &StructureOptions::default(),
+        &AtomicBool::new(false),
+        &mut |_| {},
+    );
+    assert!(overview.nodes[0].path.is_empty());
+    assert!(overview.nodes.len() >= 3);
+    // Exports are self-contained documents.
+    let svg = render_svg(&map, &positions, "truncated");
+    assert!(svg.starts_with("<svg") && svg.contains("Snap"));
+    let html = render_html(&map, &positions, "truncated");
+    assert!(html.starts_with("<!DOCTYPE html>") && html.contains("<svg"));
+}
+
+// ---------- AI mode ----------
+
+use core::ai::{execute, parse_args, AiCommand};
+
+#[test]
+fn ai_parse_args_covers_commands_and_flags() {
+    let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        parse_args(&args(&["search", "demo", "--limit", "5"])).unwrap(),
+        AiCommand::Search {
+            query: "demo".into(),
+            root: None,
+            limit: 5
+        }
+    );
+    assert_eq!(
+        parse_args(&args(&["get", "HKCU\\Software"])).unwrap(),
+        AiCommand::Get {
+            path: "HKCU\\Software".into()
+        }
+    );
+    assert_eq!(
+        parse_args(&args(&["set", "HKCU\\Software\\X", "V", "dword", "3"])).unwrap(),
+        AiCommand::SetValue {
+            path: "HKCU\\Software\\X".into(),
+            name: "V".into(),
+            kind: "dword".into(),
+            value: "3".into(),
+            apply: false
+        }
+    );
+    assert!(matches!(
+        parse_args(&args(&[
+            "set",
+            "HKCU\\Software\\X",
+            "V",
+            "dword",
+            "3",
+            "--apply"
+        ]))
+        .unwrap(),
+        AiCommand::SetValue { apply: true, .. }
+    ));
+    assert!(parse_args(&args(&["nope"])).is_err());
+    assert!(parse_args(&args(&[])).is_err());
+    assert!(parse_args(&args(&["search"])).is_err());
+}
+
+#[test]
+fn ai_dry_run_never_writes_and_apply_goes_through_service() {
+    let mut s = svc();
+    let path = demo_path();
+    let dry = execute(
+        &mut s,
+        &AiCommand::SetValue {
+            path: path.0.clone(),
+            name: "Version".into(),
+            kind: "sz".into(),
+            value: "9.9.9".into(),
+            apply: false,
+        },
+    );
+    assert_eq!(dry["ok"], true);
+    assert_eq!(dry["dry_run"], true);
+    // Nothing changed.
+    assert_eq!(
+        s.backend.get_value(&path, "Version").unwrap(),
+        Some(ValueData::Sz("0.2.0".into()))
+    );
+    let applied = execute(
+        &mut s,
+        &AiCommand::SetValue {
+            path: path.0.clone(),
+            name: "Version".into(),
+            kind: "sz".into(),
+            value: "9.9.9".into(),
+            apply: true,
+        },
+    );
+    assert_eq!(applied["applied"], true);
+    assert_eq!(
+        s.backend.get_value(&path, "Version").unwrap(),
+        Some(ValueData::Sz("9.9.9".into()))
+    );
+    // Journal recorded it, so the GUI can undo an AI-applied write.
+    assert!(s.journal.undoable_count() > 0);
+    // Dangerous paths refuse even with --apply (no headless confirm).
+    let dangerous = execute(
+        &mut s,
+        &AiCommand::SetValue {
+            path: "HKEY_LOCAL_MACHINE\\SYSTEM\\Setup".into(),
+            name: "X".into(),
+            kind: "dword".into(),
+            value: "1".into(),
+            apply: true,
+        },
+    );
+    assert_eq!(dangerous["ok"], false);
+    // Read commands return structured documents.
+    let got = execute(
+        &mut s,
+        &AiCommand::Get {
+            path: path.0.clone(),
+        },
+    );
+    assert_eq!(got["ok"], true);
+    assert!(got["values"].as_array().is_some_and(|v| !v.is_empty()));
+    let apps = execute(&mut s, &AiCommand::Apps);
+    assert_eq!(apps["ok"], true);
 }

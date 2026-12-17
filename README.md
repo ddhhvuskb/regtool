@@ -19,6 +19,22 @@ Single-file `regtool.exe`, no install needed, Windows 10/11 x64.
 
 用 Rust 写的 Windows 注册表编辑器，解决 regedit 搜索慢、无撤销、无备份的痛点。
 
+**招牌功能（v1.1.1）**
+- **注册表体检**：一键扫描打分（0–100），查自启项 / App Paths / 卸载登记指向
+  已不存在的文件、重复自启；每条带严重度与证据，点一条跳转到对应键。
+  rundll32、msiexec、未知环境变量等无法确认的目标一律跳过，不误报
+- **快照对比**：给任意子树拍快照（JSON 存文档目录，有界采样、截断明说），
+  之后与当前状态对比，新增/删除/修改的键和值（旧值 → 新值）逐条列出，
+  可导出 Markdown 对比报告
+- **强制卸载独立工具**：全部已安装应用可搜索、按名称/大小/安装日期排序，
+  痕迹与卸载命令一览，卸载+恢复默认 / 只卸载二选一，残留逐项勾选
+- **注册表结构图**：当前子树或五大根键概览的放射布局可视化，节点大小按
+  子键+值数量，颜色按根键或最近修改，缩放平移、点击跳转，可导出 SVG/HTML
+- **AI 专用模式**：不接任何 AI API、零成本。命令行 `regtool --ai <命令>`
+  输出结构化 JSON（search/get/apps/health/trace/snapshot-diff，写操作默认
+  dry-run，`--apply` 才执行且仍走备份+日志）；界面里一键复制当前键/体检/
+  应用的结构化上下文给任意 AI。详见 [docs/AI-MODE.md](docs/AI-MODE.md)
+
 **浏览与搜索**
 - 五大根键懒加载树（子键缓存、右键菜单）、右侧值表格（行选中、双击编辑、右键菜单）
 - 后台线程极速搜索：键名/值名/数据可分别开关、区分大小写、当前子树或全部根键、
@@ -56,7 +72,7 @@ Single-file `regtool.exe`, no install needed, Windows 10/11 x64.
   模式/视图/权限/子键与值数量
 - 简体中文 + English，默认跟随系统，设置中可切换；加语言只需往 `lang/` 加 JSON
 
-使用：运行 `regtool.exe`（单文件，约 5.0MB，v0.3.1）。首次使用建议先只读浏览，
+使用：运行 `regtool.exe`（单文件，v1.1.1）。首次使用建议先只读浏览，
 编辑先拿 `HKCU\Software` 下的测试键练手。
 构建：`cargo build --release`（Windows）；交叉编译
 `cargo build --release --target x86_64-pc-windows-gnu`。
@@ -66,6 +82,29 @@ Single-file `regtool.exe`, no install needed, Windows 10/11 x64.
 
 A Windows Registry editor written in Rust, fixing regedit's slow search,
 no undo, and no backup.
+
+**Signature features (v1.1.1)**
+- **Registry Health Check**: one-click scan with a 0–100 score — autostart,
+  App Paths and uninstall entries pointing at files that no longer exist,
+  plus duplicate autostart targets. Every issue carries severity and
+  evidence; click to jump to the key. Unresolvable targets (rundll32,
+  msiexec, unknown env vars) are skipped, never flagged
+- **Snapshot Diff**: capture any subtree to JSON in Documents (bounded
+  sampling, truncation stated), later diff it against the live registry —
+  added/removed/modified keys and values, old → new, exportable as a
+  Markdown report
+- **Standalone Force Uninstall**: every installed app, searchable and
+  sortable by name/size/install date, traces and uninstall command at a
+  glance, uninstall+restore-defaults or uninstall-only, leftovers checked
+  one by one
+- **Structure Map**: radial visualization of the current subtree or all
+  five hives; node size by subkey+value count, colour by hive or recent
+  modification, pan/zoom, click to jump, export SVG/HTML
+- **AI Mode**: no AI API, zero cost. `regtool --ai <command>` prints
+  structured JSON (search/get/apps/health/trace/snapshot-diff; writes are
+  dry-run by default, `--apply` executes through backup+journal); the GUI
+  copies structured context for the current key / health report / selected
+  app to paste into any AI. See [docs/AI-MODE.md](docs/AI-MODE.md)
 
 **Browse & search**
 - Lazy tree of the five hives (cached children, context menus) and a value
@@ -120,7 +159,7 @@ no undo, and no backup.
 - Simplified Chinese + English, follows system language, switchable in
   Settings; add a language by dropping a JSON file into `lang/`
 
-Usage: run `regtool.exe` (single file, ~4.7 MB). Start read-only; practice
+Usage: run `regtool.exe` (single file, v1.1.1). Start read-only; practice
 editing on a test key under `HKCU\Software` first.
 Build: `cargo build --release` (Windows), or cross-compile with
 `cargo build --release --target x86_64-pc-windows-gnu`.

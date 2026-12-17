@@ -1,7 +1,11 @@
 //! Drawing layer, split by panel. UI reads app state and calls app/core
 //! services; it contains no registry logic of its own.
 pub mod dialogs;
+pub mod force_window;
+pub mod health_window;
 pub mod import_dialog;
+pub mod map_window;
+pub mod snapshot_window;
 pub mod theme;
 pub mod top_bar;
 pub mod trace_window;
@@ -20,7 +24,13 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
         .unwrap_or_else(|| ctx.style().visuals.dark_mode);
     theme::apply(ctx, dark, app.settings.font_size);
 
-    if app.search.poll() || app.poll_trace() {
+    if app.search.poll()
+        || app.poll_trace()
+        || app.poll_health()
+        || app.poll_snapshot()
+        || app.poll_force()
+        || app.poll_map()
+    {
         ctx.request_repaint();
     }
     handle_dropped_files(app, ctx);
@@ -32,6 +42,10 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
     values::draw(app, ctx);
     dialogs::draw(app, ctx);
     trace_window::trace_window(app, ctx);
+    health_window::health_window(app, ctx);
+    snapshot_window::snapshot_window(app, ctx);
+    force_window::force_window(app, ctx);
+    map_window::map_window(app, ctx);
     uninstall_dialog::uninstall_dialog(app, ctx);
 }
 

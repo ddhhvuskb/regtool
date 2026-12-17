@@ -70,6 +70,9 @@ pub struct InstalledApp {
     /// The Uninstall key this entry was read from.
     pub uninstall_key: String,
     pub system_component: bool,
+    /// `EstimatedSize` in KB as registered by the installer; 0 = unknown.
+    #[serde(default)]
+    pub estimated_size_kb: u64,
     /// Microsoft core / OS component: uninstalling can break Windows.
     pub is_system_core: bool,
 }
@@ -150,6 +153,15 @@ pub fn list_installed_apps(backend: &dyn RegistryBackend) -> Vec<InstalledApp> {
                 quiet_uninstall_string: value_text(&values, "QuietUninstallString"),
                 uninstall_key: key.0,
                 system_component,
+                estimated_size_kb: values
+                    .iter()
+                    .find(|v| v.name.eq_ignore_ascii_case("EstimatedSize"))
+                    .map(|v| match &v.data {
+                        ValueData::Dword(n) => *n as u64,
+                        ValueData::Qword(n) => *n,
+                        _ => 0,
+                    })
+                    .unwrap_or(0),
             });
         }
     }

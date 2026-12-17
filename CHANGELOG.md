@@ -1,5 +1,41 @@
 # Changelog
 
+## 1.1.1 — 2026-12-17
+
+### Added
+- **Registry Health Check**: one-click scan scoring 0–100. Finds
+  autostart entries (Run/RunOnce, incl. WOW6432Node), App Paths and
+  uninstall registrations pointing at files that no longer exist,
+  missing install folders, and duplicate autostart targets. Every
+  issue shows severity and evidence and jumps to its key. Command
+  parsing handles quotes, arguments and `%VAR%` expansion; system
+  launchers (rundll32, msiexec, …), PATH lookups and unknown env
+  vars are skipped rather than flagged — no false positives by
+  design. Background thread with progress and cancellation.
+- **Snapshot Diff**: capture any subtree to versioned JSON under
+  Documents\RegTool\snapshots (bounded: 5000 keys / depth 32,
+  truncation recorded in the snapshot), compare against the live
+  registry later — added/removed keys, added/removed/modified
+  values with old → new (type changes included) — and export a
+  Markdown diff report.
+- **Standalone Force Uninstall tool**: all installed apps in one
+  window, searchable, sortable by name / estimated size / install
+  date, with registry traces and uninstall command; runs the same
+  two-mode flow (restore defaults / keep config) with per-item
+  leftover checks, backup, read-only guard and second confirmation.
+- **Structure Map**: radial visualization of the current subtree or
+  all five hives (bounded sampling, 600 nodes, truncation stated).
+  Node size by subkey+value count, colour by hive or recent
+  modification, pan/zoom, hover stats, click to jump; export
+  self-contained SVG or HTML.
+- **AI Mode** (no AI API, zero cost): `regtool --ai <command>`
+  headless JSON interface — search / get / apps / health / trace /
+  snapshot-diff; writes are dry-run plans by default and only
+  execute with `--apply`, through backup+journal, with dangerous
+  paths refusing even then. The GUI copies structured context
+  (JSON + prompt) for the current key, health report or selected
+  app to paste into any AI. See docs/AI-MODE.md.
+
 ## 0.3.1 — 2026-12-17
 
 ### Fixed
