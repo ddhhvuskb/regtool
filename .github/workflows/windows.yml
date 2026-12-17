@@ -1,0 +1,40 @@
+name: Windows build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Run tests on Windows
+        run: cargo test --locked
+
+      - name: Clippy (warnings are errors)
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Build release exe
+        run: cargo build --locked --release
+
+      - name: Upload regtool.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: regtool-windows-x64
+          path: target/release/regtool.exe
+          if-no-files-found: error
