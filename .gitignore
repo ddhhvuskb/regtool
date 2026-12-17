@@ -1,0 +1,5 @@
+/target
+*.exe
+*.zip
+*.pdb
+.DS_Store
