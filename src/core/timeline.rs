@@ -35,6 +35,7 @@ fn change_path(change: &Change) -> Option<String> {
         Change::RenameKey { to, .. } => Some(to.clone()),
         Change::Import { overwritten, .. } => overwritten.first().map(|(p, _, _)| p.clone()),
         Change::Uninstall { app_name, .. } => Some(app_name.clone()),
+        Change::Optimize { removed_keys, .. } => removed_keys.first().map(|(p, _)| p.clone()),
     }
 }
 

@@ -57,6 +57,18 @@ pub enum Change {
         /// (path, name, value before restore; None = did not exist).
         restored_before: Vec<(String, String, Option<ValueData>)>,
     },
+    /// One-click optimization cleanup as a single undoable unit.
+    Optimize {
+        /// Whole subtrees removed (App Paths / Uninstall keys),
+        /// snapshot before removal.
+        removed_keys: Vec<(String, Vec<RegValue>)>,
+        /// Single values removed (autostart entries):
+        /// (path, name, value before).
+        removed_values: Vec<(String, String, ValueData)>,
+        /// Values cleared (InstallLocation):
+        /// (path, name, value before clearing).
+        cleared_before: Vec<(String, String, ValueData)>,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

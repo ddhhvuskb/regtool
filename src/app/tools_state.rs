@@ -7,6 +7,7 @@ use crate::core::ai::ai_context_text;
 use crate::core::apps::{app_traces, list_installed_apps, InstalledApp, TraceItem};
 use crate::core::backend::new_backend;
 use crate::core::model::{RegPath, ROOTS};
+use crate::core::optimize::fix_for_issue;
 use crate::core::structure::{
     build_structure, layout_radial, render_html, render_svg, StructureMap, StructureOptions,
 };
@@ -295,6 +296,10 @@ impl App {
                 "key_path": i.key_path,
                 "title": i.title,
                 "evidence": i.evidence,
+                "fix": {
+                    "action": fix_for_issue(i).tag(),
+                    "target": fix_for_issue(i).target_label(),
+                },
             })).collect::<Vec<_>>(),
         });
         Some(ai_context_text(

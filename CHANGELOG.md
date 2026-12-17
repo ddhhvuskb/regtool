@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.2.0 — 2026-12-17
+
+### Added
+- **One-Click Optimization** in the Health Check window: every issue
+  gets a checkbox (nothing checked by default), with select
+  all / select none and an "Optimize (clean N selected)" button.
+  Cleanup mapping: broken or duplicate autostart deletes that
+  Run/RunOnce value (the first duplicate is kept); a broken App
+  Path deletes that App Paths subkey; a broken uninstaller deletes
+  that Uninstall registration subkey; a missing install folder
+  clears only the InstallLocation value and keeps the registration
+  (stated in the UI; if the broken-uninstaller issue for the same
+  app is also selected, the key deletion subsumes the clear).
+  Safety: read-only mode blocks with a clear message; a second
+  confirmation lists every deletion; affected keys are backed up
+  to .reg before anything is deleted and a backup failure aborts
+  the batch; items run independently (one failure or an
+  already-gone target never stops the rest) with a
+  done/failed/skipped summary; the batch is one journal entry and
+  undo restores deleted keys (whole subtree), values and cleared
+  InstallLocation. The health check re-runs afterwards so the
+  score refreshes next to the cleanup result.
+- **AI mode**: `health` issues now carry an executable `fix`
+  description (action + target), and a new
+  `regtool --ai optimize` command prints the cleanup plan as JSON
+  (dry-run by default); `--apply` executes through backup+journal
+  with dangerous paths still refusing headlessly.
+
 ## 1.1.1 — 2026-12-17
 
 ### Added

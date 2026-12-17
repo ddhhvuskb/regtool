@@ -5,6 +5,7 @@ use super::App;
 use crate::core::backend::new_backend;
 use crate::core::health::{run_health_check, system_env, system_exists, HealthReport};
 use crate::core::model::RegPath;
+use crate::core::optimize::{plan_from_issues, OptimizeReport, OutcomeStatus};
 use crate::core::snapshot::{
     capture_snapshot, diff_snapshots, render_report, snapshot_file_name, ChangeKind, ReportLabels,
     Snapshot, SnapshotDiff, SnapshotOptions,
@@ -26,6 +27,14 @@ pub struct HealthState {
     pub report: Option<HealthReport>,
     pub scanning: bool,
     pub progress: usize,
+    /// Per-issue cleanup selection, aligned with report.issues.
+    /// Always starts all-unchecked: nothing is deleted by default.
+    pub selected: Vec<bool>,
+    /// Confirmation dialog for the selected cleanup is showing.
+    pub confirm_optimize: bool,
+    /// Outcome of the last cleanup, kept across the auto re-scan
+    /// so the user sees what happened next to the fresh score.
+    pub last_optimize: Option<OptimizeReport>,
     cancel: Arc<AtomicBool>,
     receiver: Option<Receiver<HealthMsg>>,
 }
@@ -136,6 +145,68 @@ impl App {
         self.health.scanning = false;
     }
 
+    pub fn selected_issue_count(&self) -> usize {
+        self.health.selected.iter().filter(|s| **s).count()
+    }
+
+    /// Ask to clean up the selected issues. Read-only mode blocks
+    /// here with a clear message; otherwise the confirmation
+    /// dialog (listing every deletion) is the gate.
+    pub fn request_optimize(&mut self) {
+        if self.selected_issue_count() == 0 || self.health.scanning {
+            return;
+        }
+        if !self.svc.edit_mode {
+            self.set_error("err_optimize_readonly");
+            return;
+        }
+        self.health.confirm_optimize = true;
+    }
+
+    /// Execute the confirmed cleanup through the service
+    /// (backup + journal + undo), report the outcome, then
+    /// re-run the health check so the score refreshes.
+    pub fn execute_optimize(&mut self) {
+        self.health.confirm_optimize = false;
+        let Some(report) = &self.health.report else {
+            return;
+        };
+        let plan = plan_from_issues(
+            report
+                .issues
+                .iter()
+                .zip(self.health.selected.iter())
+                .filter(|(_, selected)| **selected)
+                .map(|(issue, _)| issue),
+        );
+        if plan.is_empty() {
+            return;
+        }
+        match self.svc.optimize(plan, true) {
+            Ok(outcome) => {
+                let msg = format!(
+                    "{} {} · {} {} · {} {}",
+                    self.i18n.t("optimize_done"),
+                    outcome.count(OutcomeStatus::Done),
+                    self.i18n.t("optimize_failed"),
+                    outcome.count(OutcomeStatus::Failed),
+                    self.i18n.t("optimize_skipped"),
+                    outcome.count(OutcomeStatus::Skipped),
+                );
+                if outcome.count(OutcomeStatus::Failed) > 0 {
+                    self.status = msg;
+                    self.status_is_error = true;
+                } else {
+                    self.set_status(msg);
+                }
+                self.health.last_optimize = Some(outcome);
+                self.invalidate_cache();
+                self.start_health();
+            }
+            Err(e) => self.set_error(&e),
+        }
+    }
+
     /// Returns true while scanning so the UI keeps repainting.
     pub fn poll_health(&mut self) -> bool {
         let Some(rx) = &self.health.receiver else {
@@ -145,6 +216,8 @@ impl App {
             match rx.try_recv() {
                 Ok(HealthMsg::Progress(n)) => self.health.progress = n,
                 Ok(HealthMsg::Done(report)) => {
+                    self.health.selected = vec![false; report.issues.len()];
+                    self.health.confirm_optimize = false;
                     self.health.report = Some(report);
                     self.health.scanning = false;
                     self.health.receiver = None;

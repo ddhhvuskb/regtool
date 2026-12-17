@@ -72,6 +72,11 @@ pub struct HealthIssue {
     pub evidence: String,
     /// Extra context (e.g. where the first duplicate lives).
     pub detail: String,
+    /// Raw value name the issue is about, when it is about one
+    /// value (autostart entry, InstallLocation). The cleanup
+    /// planner needs the raw name — `title` is a display string
+    /// ("(Default)" for the default value) and must not be deleted by.
+    pub value_name: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -294,6 +299,7 @@ pub fn run_health_check(
                     title: value.display_name().to_string(),
                     evidence: target.clone(),
                     detail: format!("{first_key} \\ {first_name}"),
+                    value_name: Some(value.name.clone()),
                 });
             } else {
                 autostart_seen.insert(
@@ -309,6 +315,7 @@ pub fn run_health_check(
                     title: value.display_name().to_string(),
                     evidence: target,
                     detail: command.trim().to_string(),
+                    value_name: Some(value.name.clone()),
                 });
             }
         }
@@ -343,6 +350,7 @@ pub fn run_health_check(
                         title: sub,
                         evidence: target,
                         detail: raw.trim().to_string(),
+                        value_name: None,
                     });
                 }
             }
@@ -371,6 +379,7 @@ pub fn run_health_check(
                         title: app.display_name.clone(),
                         evidence: target,
                         detail: app.uninstall_string.trim().to_string(),
+                        value_name: None,
                     });
                 }
             }
@@ -383,6 +392,7 @@ pub fn run_health_check(
                         title: app.display_name.clone(),
                         evidence: location,
                         detail: app.install_location.trim().to_string(),
+                        value_name: Some("InstallLocation".into()),
                     });
                 }
             }

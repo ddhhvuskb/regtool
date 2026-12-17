@@ -369,6 +369,19 @@ impl<B: RegistryBackend> Service<B> {
                 }
                 Ok(())
             }
+            Change::Optimize {
+                removed_keys,
+                removed_values,
+                cleared_before,
+            } => {
+                self.restore_snapshot(removed_keys)?;
+                for (path, name, before) in removed_values.iter().chain(cleared_before.iter()) {
+                    let p = RegPath(path.clone());
+                    let _ = self.backend.create_key(&p);
+                    self.backend.set_value(&p, name, before)?;
+                }
+                Ok(())
+            }
         }
     }
 

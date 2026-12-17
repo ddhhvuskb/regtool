@@ -1415,3 +1415,261 @@ fn ai_dry_run_never_writes_and_apply_goes_through_service() {
     let apps = execute(&mut s, &AiCommand::Apps);
     assert_eq!(apps["ok"], true);
 }
+
+// ---------- one-click optimization ----------
+
+use core::optimize::{fix_for_issue, plan_from_issues, FixAction, OutcomeStatus};
+
+fn health_report_for(backend: &MemoryBackend) -> core::health::HealthReport {
+    let exists = |p: &str| p.eq_ignore_ascii_case("C:\\Apps\\good.exe") || p == "C:\\Apps";
+    run_health_check(
+        backend,
+        &exists,
+        &test_env,
+        &AtomicBool::new(false),
+        &mut |_| {},
+    )
+}
+
+#[test]
+fn optimize_plan_maps_each_issue_kind_to_its_fix() {
+    let backend = health_backend();
+    let report = health_report_for(&backend);
+    for issue in &report.issues {
+        let action = fix_for_issue(issue);
+        match issue.kind {
+            IssueKind::BrokenAutostart | IssueKind::DuplicateAutostart => {
+                assert!(
+                    matches!(action, FixAction::DeleteValue { .. }),
+                    "{action:?}"
+                );
+            }
+            IssueKind::BrokenAppPath | IssueKind::BrokenUninstaller => {
+                assert!(matches!(action, FixAction::DeleteKey { .. }), "{action:?}");
+            }
+            IssueKind::MissingInstallLocation => {
+                // Only the value is cleared; registration stays.
+                assert_eq!(
+                    action,
+                    FixAction::ClearValue {
+                        path: issue.key_path.clone(),
+                        name: "InstallLocation".into(),
+                    }
+                );
+            }
+        }
+    }
+    // Selecting everything: DeadSoft's InstallLocation clear is
+    // subsumed by deleting its Uninstall key, so 5 issues -> 4 items.
+    let plan = plan_from_issues(report.issues.iter());
+    assert_eq!(plan.len(), 4, "{plan:?}");
+    // Selecting only the missing-location issue keeps the clear.
+    let only_location: Vec<_> = report
+        .issues
+        .iter()
+        .filter(|i| i.kind == IssueKind::MissingInstallLocation)
+        .collect();
+    let plan = plan_from_issues(only_location);
+    assert_eq!(plan.len(), 1);
+    assert!(matches!(plan[0].action, FixAction::ClearValue { .. }));
+    // Identical actions deduplicate (broken + duplicate same value).
+    let dup = report
+        .issues
+        .iter()
+        .find(|i| i.kind == IssueKind::DuplicateAutostart)
+        .unwrap();
+    assert_eq!(plan_from_issues([dup, dup]).len(), 1);
+}
+
+#[test]
+fn optimize_executes_selected_and_undo_restores_everything() {
+    let mut s = Service::new(health_backend());
+    s.auto_backup = false;
+    s.edit_mode = true;
+    let report = health_report_for(&s.backend);
+    let plan = plan_from_issues(report.issues.iter());
+    let outcome = s.optimize(plan, true).unwrap();
+    assert_eq!(outcome.count(OutcomeStatus::Done), 4);
+    assert_eq!(outcome.count(OutcomeStatus::Failed), 0);
+    let run =
+        RegPath("HKEY_CURRENT_USER\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run".into());
+    // Broken autostart gone; of the duplicate pair exactly one
+    // entry remains (which one is "first" depends on enumeration
+    // order — both launch the same target).
+    assert_eq!(s.backend.get_value(&run, "DeadApp").unwrap(), None);
+    let pair = ["GoodApp", "DupApp"]
+        .iter()
+        .filter(|n| s.backend.get_value(&run, n).unwrap().is_some())
+        .count();
+    assert_eq!(pair, 1);
+    // Broken App Path and dead uninstall registration deleted.
+    assert!(!s.backend.key_exists(&RegPath(
+        "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\gone.exe"
+            .into()
+    )));
+    assert!(!s.backend.key_exists(&RegPath(
+        "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\DeadSoft"
+            .into()
+    )));
+    // The healthy MSI app was never touched.
+    assert!(s.backend.key_exists(&RegPath(
+        "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\MsiApp"
+            .into()
+    )));
+    // One journal entry; undo restores keys and values whole.
+    assert_eq!(s.journal.undoable_count(), 1);
+    s.undo().unwrap();
+    assert!(s.backend.get_value(&run, "DeadApp").unwrap().is_some());
+    assert!(s.backend.get_value(&run, "DupApp").unwrap().is_some());
+    let dead = RegPath(
+        "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\DeadSoft"
+            .into(),
+    );
+    assert_eq!(
+        s.backend.get_value(&dead, "DisplayName").unwrap(),
+        Some(ValueData::Sz("DeadSoft".into()))
+    );
+    assert!(s.backend.key_exists(&RegPath(
+        "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\gone.exe"
+            .into()
+    )));
+}
+
+#[test]
+fn optimize_clear_install_location_keeps_registration() {
+    let mut s = Service::new(health_backend());
+    s.auto_backup = false;
+    s.edit_mode = true;
+    let report = health_report_for(&s.backend);
+    let plan = plan_from_issues(
+        report
+            .issues
+            .iter()
+            .filter(|i| i.kind == IssueKind::MissingInstallLocation),
+    );
+    let outcome = s.optimize(plan, true).unwrap();
+    assert_eq!(outcome.count(OutcomeStatus::Done), 1);
+    let dead = RegPath(
+        "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\DeadSoft"
+            .into(),
+    );
+    assert!(s.backend.key_exists(&dead));
+    assert_eq!(
+        s.backend.get_value(&dead, "InstallLocation").unwrap(),
+        Some(ValueData::Sz(String::new()))
+    );
+    s.undo().unwrap();
+    assert_eq!(
+        s.backend.get_value(&dead, "InstallLocation").unwrap(),
+        Some(ValueData::Sz("C:\\Program Files\\DeadSoft".into()))
+    );
+}
+
+#[test]
+fn optimize_guards_read_only_dangerous_and_backup_failure() {
+    let report = health_report_for(&health_backend());
+    let plan = plan_from_issues(report.issues.iter());
+    // Read-only blocks.
+    let mut s = Service::new(health_backend());
+    s.auto_backup = false;
+    assert_eq!(s.optimize(plan.clone(), true).unwrap_err(), "err_read_only");
+    // Dangerous target without confirmation refuses, deletes nothing.
+    s.edit_mode = true;
+    let dangerous = vec![core::optimize::OptimizeItem {
+        kind: IssueKind::BrokenAppPath,
+        title: "x".into(),
+        evidence: String::new(),
+        action: FixAction::DeleteKey {
+            path: "HKEY_LOCAL_MACHINE\\SYSTEM\\Setup".into(),
+        },
+    }];
+    assert_eq!(s.optimize(dangerous, false).unwrap_err(), "err_dangerous");
+    // Backup failure aborts before any deletion.
+    let blocker = std::env::temp_dir().join("regtool-optimize-backup-blocker");
+    std::fs::write(&blocker, b"x").unwrap();
+    s.auto_backup = true;
+    s.backup_dir = blocker.join("sub");
+    assert!(s
+        .optimize(plan, true)
+        .unwrap_err()
+        .starts_with("err_backup_failed"));
+    let run =
+        RegPath("HKEY_CURRENT_USER\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run".into());
+    assert!(s.backend.get_value(&run, "DeadApp").unwrap().is_some());
+    let _ = std::fs::remove_file(&blocker);
+}
+
+#[test]
+fn optimize_partial_failure_and_skips_do_not_stop_the_batch() {
+    let mut s = Service::new(health_backend());
+    s.auto_backup = false;
+    s.edit_mode = true;
+    let item = |action: FixAction| core::optimize::OptimizeItem {
+        kind: IssueKind::BrokenAutostart,
+        title: "t".into(),
+        evidence: String::new(),
+        action,
+    };
+    let run = "HKEY_CURRENT_USER\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run";
+    let outcome = s
+        .optimize(
+            vec![
+                item(FixAction::DeleteValue {
+                    path: run.into(),
+                    name: "NoSuchValue".into(),
+                }),
+                item(FixAction::DeleteValue {
+                    path: run.into(),
+                    name: "DeadApp".into(),
+                }),
+                item(FixAction::DeleteKey {
+                    path: "HKEY_CURRENT_USER".into(),
+                }),
+            ],
+            true,
+        )
+        .unwrap();
+    assert_eq!(outcome.count(OutcomeStatus::Skipped), 1);
+    assert_eq!(outcome.count(OutcomeStatus::Done), 1);
+    assert_eq!(outcome.count(OutcomeStatus::Failed), 1);
+    assert_eq!(
+        s.backend
+            .get_value(&RegPath(run.into()), "DeadApp")
+            .unwrap(),
+        None
+    );
+}
+
+#[test]
+fn ai_optimize_dry_run_plans_and_apply_cleans() {
+    let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        parse_args(&args(&["optimize"])).unwrap(),
+        AiCommand::Optimize { apply: false }
+    );
+    assert_eq!(
+        parse_args(&args(&["optimize", "--apply"])).unwrap(),
+        AiCommand::Optimize { apply: true }
+    );
+    // On this platform C:\ targets do not exist, so the health
+    // backend's broken entries are all flagged.
+    let mut s = Service::new(health_backend());
+    s.auto_backup = false;
+    let health = execute(&mut s, &AiCommand::Health);
+    assert_eq!(health["ok"], true);
+    let issues = health["issues"].as_array().unwrap();
+    assert!(!issues.is_empty());
+    assert!(issues.iter().all(|i| i["fix"]["action"].is_string()));
+    let dry = execute(&mut s, &AiCommand::Optimize { apply: false });
+    assert_eq!(dry["ok"], true);
+    assert_eq!(dry["dry_run"], true);
+    assert!(!dry["plan"].as_array().unwrap().is_empty());
+    let run =
+        RegPath("HKEY_CURRENT_USER\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run".into());
+    assert!(s.backend.get_value(&run, "DeadApp").unwrap().is_some());
+    let applied = execute(&mut s, &AiCommand::Optimize { apply: true });
+    assert_eq!(applied["ok"], true, "{applied}");
+    assert_eq!(applied["applied"], true);
+    assert_eq!(s.backend.get_value(&run, "DeadApp").unwrap(), None);
+    assert!(s.journal.undoable_count() > 0);
+}

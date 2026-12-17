@@ -27,7 +27,8 @@ Every command prints one JSON document to stdout:
 | `search <query> [--root <path>] [--limit N]` | Search key/value names and data / 搜索键名、值名与数据 |
 | `get <path>` | Subkeys, values, last-write time of one key / 单个键的子键、值与最后写入时间 |
 | `apps` | Installed-app inventory / 已安装应用清单 |
-| `health` | Health-check score and issues / 体检分数与问题清单 |
+| `health` | Health-check score and issues, each with an executable `fix` / 体检分数与问题清单，每条带可执行 `fix` |
+| `optimize` | Cleanup plan for all health issues (dry-run) / 全部体检问题的清理计划（默认 dry-run） |
 | `trace [--root <path>]` | Change timeline with app correlation / 变更时间线与应用关联 |
 | `snapshot-diff <file.json>` | Diff a saved snapshot against now / 快照与当前状态对比 |
 | `set <path> <name> <sz\|expand\|multi\|dword\|qword\|binary> <value>` | Plan a write (dry-run) / 计划写入（默认 dry-run） |
@@ -41,6 +42,19 @@ plain data in `get`), always paired with their registry `type`.
 始终与注册表 `type` 成对出现。
 
 ## Write safety / 写入安全
+
+`optimize` plans the same cleanup as the GUI's one-click
+optimization, for every issue the health check finds: broken or
+duplicate autostart values deleted, broken App Paths and uninstall
+registrations removed, a missing install folder clearing only its
+InstallLocation value. With `--apply` it executes item by item and
+reports `done` / `failed` / `skipped` per item plus the backup
+files written.
+
+`optimize` 计划与 GUI 一键优化相同的清理，覆盖体检发现的全部问题：
+删除失效/重复自启值、删除失效 App Paths 与卸载登记、安装目录不
+存在只清空 InstallLocation。加 `--apply` 后逐项执行，报告每项
+`done` / `failed` / `skipped` 与备份文件。
 
 Write commands are **dry-run by default**: they return the plan
 (current value, planned value, `dangerous` flag) and change

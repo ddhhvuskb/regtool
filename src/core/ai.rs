@@ -10,6 +10,7 @@ use super::apps::list_installed_apps;
 use super::backend::RegistryBackend;
 use super::health::{run_health_check, system_env, system_exists};
 use super::model::*;
+use super::optimize::{fix_for_issue, plan_from_issues};
 use super::search::{search, SearchOptions};
 use super::service::Service;
 use super::snapshot::{capture_snapshot, diff_snapshots, Snapshot, SnapshotOptions};
@@ -29,6 +30,9 @@ pub enum AiCommand {
     },
     Apps,
     Health,
+    Optimize {
+        apply: bool,
+    },
     Trace {
         root: Option<String>,
     },
@@ -49,7 +53,7 @@ pub enum AiCommand {
     },
 }
 
-pub const USAGE: &str = "usage: regtool --ai <search|get|apps|health|trace|snapshot-diff|set|delete-value> [args] [--apply]";
+pub const USAGE: &str = "usage: regtool --ai <search|get|apps|health|optimize|trace|snapshot-diff|set|delete-value> [args] [--apply]";
 
 /// Hand-rolled argument parsing (no new dependencies). `args` is
 /// everything after `--ai`.
@@ -87,6 +91,7 @@ pub fn parse_args(args: &[String]) -> Result<AiCommand, String> {
         }),
         "apps" if rest.is_empty() => Ok(AiCommand::Apps),
         "health" if rest.is_empty() => Ok(AiCommand::Health),
+        "optimize" if rest.is_empty() => Ok(AiCommand::Optimize { apply }),
         "trace" if rest.is_empty() => Ok(AiCommand::Trace { root }),
         "snapshot-diff" if rest.len() == 1 => Ok(AiCommand::SnapshotDiff {
             file: rest[0].clone(),
@@ -131,6 +136,18 @@ fn parse_typed_value(kind: &str, value: &str) -> Result<ValueData, String> {
         _ => return Err("err_value_type".into()),
     };
     super::validate::parse_like(&template, value).map_err(|e| e.to_string())
+}
+
+/// Executable fix description for one health issue, so an AI
+/// caller sees exactly what `optimize --apply` would do.
+fn fix_json(issue: &super::health::HealthIssue) -> Value {
+    let action = fix_for_issue(issue);
+    json!({
+        "action": action.tag(),
+        "target": action.target_label(),
+        "key_path": action.key_path(),
+        "dangerous": action.is_dangerous(),
+    })
 }
 
 /// Execute one command against the service and return the JSON
@@ -238,8 +255,60 @@ fn execute_inner<B: RegistryBackend>(
                     "title": i.title,
                     "evidence": i.evidence,
                     "detail": i.detail,
+                    "fix": fix_json(i),
                 })).collect::<Vec<_>>(),
             }))
+        }
+        AiCommand::Optimize { apply } => {
+            let report = run_health_check(
+                &svc.backend,
+                &system_exists,
+                &system_env,
+                &AtomicBool::new(false),
+                &mut |_| {},
+            );
+            let plan = plan_from_issues(report.issues.iter());
+            let items: Vec<Value> = plan
+                .iter()
+                .map(|item| {
+                    json!({
+                        "kind": format!("{:?}", item.kind),
+                        "title": item.title,
+                        "evidence": item.evidence,
+                        "action": item.action.tag(),
+                        "target": item.action.target_label(),
+                        "dangerous": item.action.is_dangerous(),
+                    })
+                })
+                .collect();
+            let mut doc = json!({
+                "command": "optimize",
+                "dry_run": !apply,
+                "score_before": report.score,
+                "checked": report.checked,
+                "plan": items,
+            });
+            if !apply {
+                return Ok(doc);
+            }
+            // Explicit --apply: backup+journal via service, and
+            // dangerous targets refuse headlessly (confirmed=false).
+            svc.edit_mode = true;
+            let outcome = svc.optimize(plan, false)?;
+            doc["applied"] = json!(true);
+            doc["backups"] = json!(outcome.backups);
+            doc["outcomes"] = json!(outcome
+                .outcomes
+                .iter()
+                .map(|o| json!({
+                    "title": o.item.title,
+                    "action": o.item.action.tag(),
+                    "target": o.item.action.target_label(),
+                    "status": o.status.tag(),
+                    "reason": o.reason,
+                }))
+                .collect::<Vec<_>>());
+            Ok(doc)
         }
         AiCommand::Trace { root } => {
             let root = match root {

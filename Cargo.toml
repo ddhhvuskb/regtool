@@ -1,6 +1,6 @@
 [package]
 name = "regtool"
-version = "1.1.1"
+version = "1.2.0"
 edition = "2021"
 description = "Modern Windows Registry editor with backup, journal and undo"
 license = "MIT"
